@@ -653,6 +653,7 @@ func parseDebugStackFrames(stack []byte) []StackFrame {
 		if !ok {
 			continue
 		}
+		function = debugStackFunctionName(function)
 
 		frames = append(frames, StackFrame{
 			Filename:  filename,
@@ -672,6 +673,20 @@ func parseDebugStackFrames(stack []byte) []StackFrame {
 	}
 
 	return frames
+}
+
+// debugStackFunctionName returns the function name of a debug.Stack line, as
+// runtime.Frame reports it. The line also holds the call's argument words, or the
+// creating goroutine's number, which would give each capture its own name.
+func debugStackFunctionName(line string) string {
+	if creator, ok := strings.CutPrefix(line, "created by "); ok {
+		creator, _, _ = strings.Cut(creator, " in goroutine ")
+		return creator
+	}
+	if args := strings.LastIndex(line, "("); args > 0 && strings.HasSuffix(line, ")") {
+		return line[:args]
+	}
+	return line
 }
 
 func parseDebugStackFileLine(line string) (string, int, bool) {
