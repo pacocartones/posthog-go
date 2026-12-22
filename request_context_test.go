@@ -376,6 +376,55 @@ func TestParseDebugStackFramesUsesCanonicalBottomUpOrder(t *testing.T) {
 	}
 }
 
+func TestParseDebugStackFramesNamesFunctionsLikeGetStackTrace(t *testing.T) {
+	// debug.Stack prints argument words after each function and the goroutine
+	// number after its creator. Both change between captures of the same panic.
+	stack := func(arg, goroutine string) []byte {
+		return []byte("goroutine 7 [running]:\n" +
+			"panic({" + arg + ", 0x1})\n\t/goroot/src/runtime/panic.go:770 +0x1\n" +
+			"example.com/app.inlined(...)\n\t/app/main.go:30 +0x1\n" +
+			"example.com/app.(*Server).load[...](" + arg + ", {" + arg + "?, 0x2})\n\t/app/main.go:20 +0x1\n" +
+			"example.com/app.main.func1()\n\t/app/main.go:10 +0x1\n" +
+			"created by example.com/app.(*Server).Start in goroutine " + goroutine + "\n\t/app/main.go:5 +0x1\n")
+	}
+	names := func(stack []byte) []string {
+		var names []string
+		for _, frame := range parseDebugStackFrames(stack) {
+			names = append(names, frame.Function)
+		}
+		return names
+	}
+
+	want := []string{
+		"example.com/app.(*Server).Start",
+		"example.com/app.main.func1",
+		"example.com/app.(*Server).load[...]",
+		"example.com/app.inlined",
+	}
+	require.Equal(t, want, names(stack("0xc000012340", "1")))
+	require.Equal(t, want, names(stack("0xc000056780", "42")))
+}
+
+func TestRequestContextMiddleware_PanicFramesHaveNoArguments(t *testing.T) {
+	client := &fakeEnqueueClient{}
+	handler := NewRequestContextMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}), WithCapturePanics(client))
+
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/panic", nil)
+	require.Panics(t, func() { handler.ServeHTTP(httptest.NewRecorder(), req) })
+
+	require.Len(t, client.enqueuedMsgs, 1)
+	exception, ok := client.enqueuedMsgs[0].(Exception)
+	require.True(t, ok)
+	var names []string
+	for _, frame := range exception.ExceptionList[0].Stacktrace.Frames {
+		names = append(names, frame.Function)
+	}
+	require.Contains(t, names, "net/http.HandlerFunc.ServeHTTP")
+	require.Contains(t, names, "testing.tRunner")
+}
+
 func TestRequestContextMiddleware_CapturesPanicsWithRequestContextAndRethrows(t *testing.T) {
 	body, server := mockServer()
 	defer server.Close()
